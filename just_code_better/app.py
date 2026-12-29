@@ -27,6 +27,28 @@ NORMALIZERS = {
 }
 
 
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def check_name(name):
+    """A case's name becomes a file name under app-cases/cases, and nothing else."""
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise SystemExit("app case name %r: use letters, digits, '.', '_' and '-' only (it becomes a file name)" % (name,))
+    return name
+
+
+def inside(root, rel, what):
+    """`rel` as a path under `root`. A case may plant, remove and copy files only inside the folder it runs
+    in: an absolute path or one that climbs out with `..` or through a link is refused, not followed."""
+    if not isinstance(rel, str) or not rel or os.path.isabs(rel):
+        raise SystemExit("%s %r: give a path relative to the case's folder" % (what, rel))
+    base = os.path.realpath(root)
+    p = os.path.realpath(os.path.join(base, rel))
+    if not p.startswith(base + os.sep):
+        raise SystemExit("%s %r leaves the case's folder: refused" % (what, rel))
+    return p
+
+
 def cases_dir(repo):
     return os.path.join(repo, "julia", "app-cases")
 
@@ -75,19 +97,19 @@ def run_case(cmd, case, repo, settings, keep_output=True):
     """One case in a fresh working directory; returns the observed record."""
     with tempfile.TemporaryDirectory() as work:
         for rel in settings.get("fresh", []):
-            src = os.path.join(repo, rel)
-            dst = os.path.join(work, rel)
+            src = inside(repo, rel, "fresh path")
+            dst = inside(work, rel, "fresh path")
             if os.path.isdir(src):
                 shutil.copytree(src, dst)
             elif os.path.isfile(src):
                 os.makedirs(os.path.dirname(dst) or work, exist_ok=True)
                 shutil.copy(src, dst)
         for rel, text in (case.get("files") or {}).items():
-            p = os.path.join(work, rel)
+            p = inside(work, rel, "file to plant")
             os.makedirs(os.path.dirname(p) or work, exist_ok=True)
             open(p, "w", encoding="utf-8").write(text)
         for rel in case.get("remove") or []:
-            p = os.path.join(work, rel)
+            p = inside(work, rel, "file to remove")
             if os.path.isfile(p):
                 os.remove(p)
         before = snapshot(work)
@@ -124,6 +146,8 @@ def record(repo, cmd, inputs=None, fresh=(), normalize_rules=(), stderr_policy="
                 c.setdefault("name", "input-%d" % n)
                 c.setdefault("args", [])
                 cases.append(c)
+    for c in cases:
+        check_name(c["name"])
     settings = {"cmd": cmd, "timeout": timeout, "stderr": stderr_policy,
                 "normalize": list(normalize_rules), "fresh": list(fresh),
                 "recorded_with": "just-code-better"}

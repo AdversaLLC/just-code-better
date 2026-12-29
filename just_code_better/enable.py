@@ -42,10 +42,9 @@ def enable(crate, mode="new", write=print):
     state, backup = _paths(crate, cfg)
     if os.path.exists(state):
         raise SystemExit("already enabled")
-    last = os.path.join(cr.state_dir(crate), "last-gate.json")
-    if not os.path.isfile(last):
+    g = cr.last_gate(crate)
+    if g is None:
         raise SystemExit("run `just-code-better gate` first: a port is enabled only after it passes")
-    g = json.load(open(last))
     port = os.path.join(crate, "src", "port.jl")
     meta = json.load(open(os.path.join(crate, "recorded-from.json")))
     problems = []
@@ -67,7 +66,9 @@ def enable(crate, mode="new", write=print):
     _atomic_write(backup, orig_bytes)
     # the state file first: a crash between the two writes leaves a state `disable` can act on
     with open(state, "w") as f:
-        json.dump({"source": src, "mode": mode, "original_sha256": hashlib.sha256(orig_bytes).hexdigest(),
+        # the original is found through just-code-better.json, never through a path saved here: a saved path
+        # still points at the first project after this one is copied or moved
+        json.dump({"mode": mode, "original_sha256": hashlib.sha256(orig_bytes).hexdigest(),
                    "enabled_sha256": hashlib.sha256(new).hexdigest()}, f)
     _atomic_write(src, new)
     from . import logcmd
@@ -99,7 +100,9 @@ def disable(crate, force=False, write=print):
     if not os.path.exists(state):
         raise SystemExit("not enabled")
     st = json.load(open(state))
-    src = st["source"]
+    src = cr.source_path(crate, cfg)
+    if not os.path.isfile(src):
+        raise SystemExit("%s is not there; nothing was restored" % src)
     if cr.sha256_file(src) != st["enabled_sha256"] and not force:
         raise SystemExit("%s was edited after enable; disable would lose the edit (use --force)" % src)
     with open(backup, "rb") as f:

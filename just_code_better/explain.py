@@ -46,7 +46,7 @@ def explain(crate, write=print):
     if not os.path.isfile(last_path):
         write("no gate has run for %s yet: run `just-code-better gate %s`" % (crate, crate))
         return
-    last = json.load(open(last_path))
+    last = cr.last_gate(crate)
     hist = os.path.join(sdir, "gate-history.jsonl")
     runs = cr.read_jsonl(hist) if os.path.isfile(hist) else []
     tail = runs[-1] if runs else None
@@ -54,8 +54,8 @@ def explain(crate, write=print):
         write("the last gate FAILED (%s): %d check(s) failed, %d warning(s)." % (
             tail["when"][:19], tail["failed"], tail["warned"]))
         write("run `just-code-better gate %s` to see each check; every FAIL line names what to fix." % crate)
-        if last.get("passed"):
-            write("an earlier gate passed (%s); the port or the recording changed since." % (last.get("when") or "")[:19])
+        if last.get("passed_before"):
+            write("an earlier gate passed (%s); the port or the recording changed since." % last["passed_before"][:19])
         return
     write("the last gate passed (%s): %d recorded case(s), port %s." % (
         (last.get("when") or "")[:19], last.get("cases", 0), (last.get("port_sha256") or "")[:12]))

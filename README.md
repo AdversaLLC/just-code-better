@@ -62,6 +62,10 @@ On 28 December 2026, with Julia 1.13.5, four converted examples matched their or
 ## What it can miss
 
 - A new version can still differ on inputs nobody recorded or tried.
+- `record`, `gate` and `explore` really run the original. It runs in an empty scratch folder and is never given a full path, but code that builds its own paths, uses the network or starts programs does what it says.
+- A function with no recorded case fails the gate, and `gate` refuses a unit that is enabled: `disable` it first.
+- After `enable`, the new version changes the caller's own lists, dicts and sets as the original does. When it both moves and changes objects nested inside an argument, the values are right but which nested object holds them is a best guess.
+- A unit made with an older copy of this tool needs `just-code-better refresh` once, or `gate` reports its generated files as edited.
 - An agent can write to the folder that holds the recordings, so the gate catches mistakes and shortcuts, not a determined attacker. Run `gate` yourself before `enable`.
 - The original code really runs while it's recorded. There are limits on time and memory, but it isn't a security sandbox.
 

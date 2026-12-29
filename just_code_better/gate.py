@@ -171,6 +171,11 @@ def literals_in(text):
 
 
 def gate(crate, held_out=200, seed=None, messages=False, key_order=True, write=print, skip_heldout=False):
+    if os.path.isfile(os.path.join(crate, ".just-code-better", "enabled.json")):
+        # the original now carries the switch, so it is not the file that was recorded, and its functions
+        # answer from the port: a gate here would compare the port with itself
+        write("this unit is enabled. Run `just-code-better disable %s`, then `gate`, then `enable` again." % crate)
+        return False
     g = Gate(write)
     g.runner = cr.custom_runner()
     if os.environ.get("JUST_CODE_BETTER_RUNNER") and not g.runner:
@@ -197,6 +202,11 @@ def gate(crate, held_out=200, seed=None, messages=False, key_order=True, write=p
         g.fail("recording", "cases.jsonl was edited since `record` (a case changed, was added or removed)")
     else:
         g.ok("recording", "%d cases, unaltered" % len(cases))
+    recorded = {c["fn"] for c in cases}
+    bare = [f["name"] for f in cfg["functions"] if f["name"] not in recorded]
+    if bare:
+        g.fail("recording", "no recorded case for %s: nothing would be compared, so its port could do anything. "
+               "Give it inputs it can keep with `record --inputs`" % ", ".join(bare))
     last_path = os.path.join(sdir, "last-gate.json")
     last = json.load(open(last_path)) if os.path.isfile(last_path) else None
     if last and last.get("passed") and len(cases) < last["cases"]:
@@ -430,6 +440,8 @@ def gate(crate, held_out=200, seed=None, messages=False, key_order=True, write=p
             else:
                 g.ok("held-out", "%d fresh inputs match the original (seed %d)" % (
                     heldout_res["total"], heldout_res["seed"]))
+                if heldout_res["untried"]:
+                    g.warn("held-out", "no fresh input could be compared for %s" % ", ".join(heldout_res["untried"]))
     except cr.ToolMissing as e:
         g.fail("behavior", "cannot replay: %s" % e)
     except subprocess.TimeoutExpired as e:
@@ -467,6 +479,8 @@ def held_out_check(crate, cfg, cases, n, seed, messages, key_order):
         rec.append(row)
     res = df.diff_cases(crate, cfg, rec, "julia", messages, key_order)
     res["seed"] = seed
+    tried = {c["fn"] for c in rec}
+    res["untried"] = [f["name"] for f in cfg["functions"] if f["params"] and f["name"] not in tried]
     return res
 
 

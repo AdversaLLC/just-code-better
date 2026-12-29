@@ -96,6 +96,7 @@ def record_http(repo, cmd, inputs, normalize_rules=(), body_policy="exact", time
         if line.strip():
             c = json.loads(line)
             c.setdefault("name", "request-%d" % n)
+            ap.check_name(c["name"])
             cases.append(c)
     d = http_dir(repo)
     os.makedirs(os.path.join(d, "cases"), exist_ok=True)

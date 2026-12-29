@@ -14,11 +14,9 @@ CACHE = os.path.join(os.path.expanduser("~"), ".cache", "just-code-better", "res
 
 def result_store(crate, write=print):
     cfg = cr.load_config(crate)
-    sdir = os.path.join(crate, ".just-code-better")
-    last_p = os.path.join(sdir, "last-gate.json")
-    if not os.path.isfile(last_p):
+    last = cr.last_gate(crate)
+    if last is None:
         raise SystemExit("no gate has run; a delivery result records a verdict")
-    last = json.load(open(last_p))
     rid = uuid.uuid4().hex[:12]
     os.makedirs(CACHE, exist_ok=True)
     row = {"delivery": {"result_id": rid, "unit": cfg["unit"], "lang": cfg["lang"],

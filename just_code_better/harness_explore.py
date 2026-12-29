@@ -1,6 +1,7 @@
 """Explores every state a class of the ORIGINAL reaches: construct, then call every method on small
-shared arguments in every state found, breadth first, within bounds. Prints JSON. Changes nothing
-on disk; the object graph is rebuilt by replaying the call sequence for every probe.
+shared arguments in every state found, breadth first, within bounds. Prints JSON. The methods really
+run (the caller starts this in an empty scratch folder); the object graph is rebuilt by replaying the
+call sequence for every probe.
 
 usage: python3 harness_explore.py MODULE.py [CLASS]
 """

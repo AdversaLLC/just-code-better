@@ -56,6 +56,20 @@ def state_dir(crate):
     return d
 
 
+def last_gate(crate):
+    """The last gate's record, or None. A failed run after a passing one keeps the passing record on disk
+    (its counts are the baseline the next gate may not shrink) and adds `last_failed`; read through here,
+    that is a failed gate, so nothing reports or enables on the strength of the older pass."""
+    p = os.path.join(crate, ".just-code-better", "last-gate.json")  # do not create state while only looking
+    if not os.path.isfile(p):
+        return None
+    last = json.load(open(p))
+    if last.get("last_failed"):
+        last = dict(last, passed=False, when=last["last_failed"],
+                    passed_before=last.get("when") if last.get("passed") else None)
+    return last
+
+
 def run_original(crate, cfg, cases, pin_clock=False, timeout=900):
     """Run the original on `cases` (dicts with id, fn, args); return {id: result}."""
     src = source_path(crate, cfg)

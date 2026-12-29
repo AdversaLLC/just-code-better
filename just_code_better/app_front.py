@@ -118,8 +118,7 @@ def wire(repo, crate=None, name=None, write=print, replay_after=True):
         raise SystemExit("no front door yet: run `just-code-better app front-door %s` first" % repo)
     includes = ""
     if crate:
-        last = os.path.join(crate, ".just-code-better", "last-gate.json")
-        g = json.load(open(last)) if os.path.isfile(last) else None
+        g = cr.last_gate(crate)
         if not g or not g.get("passed"):
             raise SystemExit("not wired: %s has no passing gate; wire hands commands to a GATED port" % crate)
         if g.get("port_sha256") != cr.sha256_file(os.path.join(crate, "src", "port.jl")):

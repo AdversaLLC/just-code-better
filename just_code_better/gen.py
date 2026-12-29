@@ -10,10 +10,12 @@ from .codec import enc
 
 STRINGS = [
     "", "a", "A", "abc", "ABC", "aBc", " ", "  padded  ", "\t\n", "a.b.c", "a:b:c", "a,b,,c",
-    "/usr/local/bin", "*.txt", "{name}", "hello world", "Hello, World!", "straße", "İstanbul",
+    "/no-such-folder/a/b", "*.txt", "{name}", "hello world", "Hello, World!", "straße", "İstanbul",
     "ΑΣ", "日本語", "😀", "👍🏽", "é", "﻿bom", "0", "-1", "3.14", "1e3", "null",
     "line1\nline2", "x" * 40,
 ]
+# No entry may name something that exists on a real computer: an original that deletes, lists or writes what it
+# is given gets these for real. Plain names land in the scratch folder the original runs in; a full path would not.
 STR_TRAPS = ["café", "日本語テキスト", "👨‍👩‍👧", "a b", "ı", "²½①", "Ⅷ", "𝒜", "१२३", "٣٤"]
 INTS = [0, 1, -1, 2, 7, 42, 100, -100, 255, 2**31 - 1, -2**31, 2**53, 9223372036854775807]
 INT_TRAPS = [-7, 2**31, -2**31 - 1, 2**53 + 1, -9223372036854775807]
@@ -141,7 +143,9 @@ def wide_value(spec, rng, depth=0):
         for _ in range(n):
             lo, hi = rng.choice(pools)
             out.append(chr(rng.randint(lo, hi)))
-        return "".join(out)
+        s = "".join(out)
+        # never a full path: "/" exists on every computer, and the original really gets these values
+        return "_" + s[1:] if s[:1] in ("/", "\\") else s
     if spec == "int":
         return rng.choice([rng.randint(-100, 100), rng.randint(-10**6, 10**6), rng.randint(-2**40, 2**40),
                            rng.randint(-2**62, 2**62)])

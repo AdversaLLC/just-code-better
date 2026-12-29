@@ -8,7 +8,7 @@ from . import crate as cr
 CARD = """<svg xmlns="http://www.w3.org/2000/svg" width="460" height="120" role="img" aria-label="just-code-better report">
   <rect width="460" height="120" rx="8" fill="#1a1b26"/>
   <text x="16" y="28" font-family="monospace" font-size="15" fill="#c0caf5">just-code-better · {unit} ({lang} → Julia{just})</text>
-  <text x="16" y="54" font-family="monospace" font-size="13" fill="#9ece6a">{cases} recorded cases matched · gate {gate}</text>
+  <text x="16" y="54" font-family="monospace" font-size="13" fill="{colour}">{cases} recorded cases{matched} · gate {gate}</text>
   <text x="16" y="76" font-family="monospace" font-size="12" fill="#7aa2f7">{bench}</text>
   <text x="16" y="98" font-family="monospace" font-size="11" fill="#565f89">{machine}</text>
 </svg>
@@ -18,12 +18,11 @@ CARD = """<svg xmlns="http://www.w3.org/2000/svg" width="460" height="120" role=
 def report(crate, write=print):
     cfg = cr.load_config(crate)
     sdir = os.path.join(crate, ".just-code-better")
-    last_path = os.path.join(sdir, "last-gate.json")
-    if not os.path.isfile(last_path):
+    last = cr.last_gate(crate)
+    if last is None:
         write("no gate has run for %s yet: run `just-code-better gate %s`, then `bench`, then `report`"
               % (crate, crate))
         return
-    last = json.load(open(last_path))
     bench_path = os.path.join(sdir, "bench.json")
     bench = json.load(open(bench_path)) if os.path.isfile(bench_path) else None
 
@@ -48,7 +47,10 @@ def report(crate, write=print):
 
     md = ["# %s: ported to Julia%s\n" % (cfg["unit"], " + Just.jl" if has_just else ""),
           "- **Gate:** %s" % gate_line,
-          "- **Recorded cases:** %d, all matched at the last passing gate" % last.get("cases", 0),
+          "- **Recorded cases:** %d, %s" % (last.get("cases", 0), "all matched at this gate" if last.get("passed") else
+                                            "not vouched for: the last gate failed%s" % (
+                                                " (an earlier gate passed, %s)" % last["passed_before"][:19]
+                                                if last.get("passed_before") else "")),
           "- **Port tests:** %d" % last.get("tests", 0),
           "- **Timing:** %s" % speed]
     if machine:
@@ -60,5 +62,6 @@ def report(crate, write=print):
     open(os.path.join(crate, "REPORT.md"), "w", encoding="utf-8").write("\n".join(md))
     open(os.path.join(crate, "card.svg"), "w", encoding="utf-8").write(CARD.format(
         unit=cfg["unit"], lang=cfg["lang"], just=" + Just.jl" if has_just else "",
-        cases=last.get("cases", 0), gate=gate_line.split(" ")[0], bench=speed[:70], machine=machine[:70]))
+        cases=last.get("cases", 0), gate=gate_line.split(" ")[0],
+        colour="#9ece6a" if last.get("passed") else "#f7768e", matched=" matched" if last.get("passed") else "", bench=speed[:70], machine=machine[:70]))
     write("wrote %s and %s" % (os.path.join(crate, "REPORT.md"), os.path.join(crate, "card.svg")))

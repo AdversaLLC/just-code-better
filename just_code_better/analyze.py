@@ -11,6 +11,8 @@ LANGS = {".py": "python", ".js": "javascript", ".mjs": "javascript", ".cjs": "ja
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", "venv", ".venv", "dist", "build", "target",
              "test", "tests", "__tests__", "julia", ".just-code-better"}
 
+EFFECTS = ("can reach files: `record` really calls the original on generated inputs, in a scratch folder, and "
+           "a port may not touch files at all; keep such functions in the original")
 # imports where a Julia port has to decide something
 JULIA_FIT = {
     "re": "regex syntax and Unicode handling differ from Julia's PCRE2: record traps decide",
@@ -22,6 +24,7 @@ JULIA_FIT = {
     "unicodedata": "Unicode data versions differ; compare against the recorded version",
     "locale": "locale tables differ",
     "fs": "file system calls are effects: record cannot replay them",
+    "os": EFFECTS, "shutil": EFFECTS, "pathlib": EFFECTS, "glob": EFFECTS, "tempfile": EFFECTS,
     "child_process": "spawns programs: not portable by replay",
     "subprocess": "spawns programs: not portable by replay",
     "socket": "network effects",
@@ -210,7 +213,9 @@ def analyze_python(path):
     for f in fns:
         if f["raises"] == 0 and f["name"] in raising:
             f["raises"] = 1
-    return {"functions": fns, "imports": sorted(set(imports)), "lines": len(src.splitlines())}
+    opens = sorted({k for k, (node, _r) in all_fns.items() for c in ast.walk(node)
+                    if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "open"})
+    return {"functions": fns, "imports": sorted(set(imports)), "lines": len(src.splitlines()), "opens_files": opens}
 
 
 def _lit(node):
@@ -279,6 +284,8 @@ def risks(info, path):
             out.append("imports %s: third-party, needs its own port or a Julia package" % m)
         elif info["lang"] == "javascript" and not m.startswith(".") and not m.startswith("node:") and m not in JULIA_FIT:
             out.append("imports %s: package, needs its own port or a Julia package" % m)
+    if info.get("opens_files"):
+        out.append("calls open() in %s: %s" % (", ".join(info["opens_files"]), EFFECTS))
     for f in info["functions"]:
         if f["refused"]:
             out.append("%s:%d %s stays in %s: %s" % (os.path.basename(path), f["line_start"], f["name"],

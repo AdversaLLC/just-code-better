@@ -4,10 +4,13 @@
 include(joinpath(@__DIR__, "ja.jl"))
 using .JA
 
+# What the port prints while it loads goes to stderr: on stdout it would be read as an answer.
+redirect_stdout(stderr)
 module Port
 using Main.JA
 include(joinpath(@__DIR__, "port.jl"))
 end
+redirect_stdout(JA.REAL_STDOUT)
 
 const SIGS = joinpath(@__DIR__, "..", "just-code-better.json")
 

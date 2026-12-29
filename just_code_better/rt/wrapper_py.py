@@ -9,6 +9,7 @@ import builtins
 import copy
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import select
@@ -34,25 +35,36 @@ class _Server:
                os.path.join(_HERE, "src", "run.jl"), "serve", engine]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 
-    def call(self, name, args, kwargs):
+    def stop(self):
+        if self.proc is not None:
+            self.proc.kill()
+            self.proc.wait()
+            self.proc = None
+
+    def call(self, name, args):
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 self.start()
             self.n += 1
             case = {"id": self.n, "fn": name, "args": _codec.enc(list(args))}
-            if kwargs:
-                case["kwargs"] = _codec.enc(dict(kwargs))
             self.proc.stdin.write(_codec.dumps(case) + "\n")
             self.proc.stdin.flush()
             wait = float(os.environ.get("JUST_CODE_BETTER_TIMEOUT", "60"))
             if not select.select([self.proc.stdout], [], [], wait)[0]:
-                self.proc.kill()
-                self.proc = None
+                self.stop()
                 raise TimeoutError("the Julia port did not answer within %gs" % wait)
             line = self.proc.stdout.readline()
-            if not line:
-                raise RuntimeError("the Julia port exited without answering")
-            return json.loads(line)
+            try:
+                got = json.loads(line) if line else None
+            except ValueError:
+                got = None
+            # anything but the answer to this very call means the two sides are out of step: start again,
+            # or every later call would get the answer to the call before it
+            if not isinstance(got, dict) or got.get("id") != self.n:
+                self.stop()
+                raise RuntimeError("the Julia port exited without answering" if not line else
+                                   "the Julia port wrote something that is not the answer to this call: %r" % line[:80])
+            return got
 
 
 _server = _Server()
@@ -67,15 +79,18 @@ def _warn(msg):
         sys.stderr.write("just-code-better: %s; answering from the original\n" % msg)
 
 
-def _port_gated():
-    """The port answers only while it is the file that last passed `gate`."""
+def _not_gated():
+    """None while the port is the file that passed the last `gate`; otherwise why it may not answer."""
     try:
         with open(os.path.join(_HERE, ".just-code-better", "last-gate.json")) as f:
             last = json.load(f)
         with open(os.path.join(_HERE, "src", "port.jl"), "rb") as f:
-            return bool(last.get("passed")) and last.get("port_sha256") == hashlib.sha256(f.read()).hexdigest()
+            same = last.get("port_sha256") == hashlib.sha256(f.read()).hexdigest()
     except (OSError, ValueError):
-        return False
+        return "the record of the last `just-code-better gate` cannot be read"
+    if last.get("last_failed") or not last.get("passed"):
+        return "the last `just-code-better gate` failed"
+    return None if same else "src/port.jl is not the file that last passed `just-code-better gate`"
 
 
 def _raise(thrown):
@@ -90,16 +105,99 @@ def _raise(thrown):
     raise RuntimeError("%s: %s" % (thrown["class"], thrown["message"]))
 
 
+def _positional(original, args, kwargs):
+    """The call as the recording holds it: keywords bound to their positions, defaults filled in."""
+    if not kwargs:
+        return list(args)
+    bound = inspect.signature(original).bind(*args, **kwargs)
+    bound.apply_defaults()
+    return list(bound.arguments.values())
+
+
+def _unchanged(old, new):
+    # `==`, not an exact comparison: the answer went through Julia, which hands back 1.0 for 1, 1 for True
+    # and a set for a frozenset in arguments the port never touched. Those must stay as the caller has them.
+    return old == new or (old != old and new != new)
+
+
+def _update(old, new):
+    """Make the caller's own object `old` hold what `new` holds. False when it cannot be done in place.
+
+    The port's answer says what each argument holds afterwards, not which of the caller's objects moved
+    where. So for a list, each value afterwards is matched to an object the caller already has: first one
+    that is unchanged (a sort or a removal only moves objects), then the one at the same place (it was
+    changed where it sits). Only what matches neither is a new object."""
+    if _unchanged(old, new):
+        return True
+    if isinstance(old, list) and isinstance(new, list):
+        free = list(range(len(old)))
+        out = [None] * len(new)
+        todo = []
+        for i, v in enumerate(new):  # the same place first, so an unchanged list keeps its order
+            j = next((j for j in ([i] if i in free else []) + free if _unchanged(old[j], v)), None)
+            if j is None:
+                todo.append(i)
+            else:
+                free.remove(j)
+                out[i] = old[j]
+        for i in todo:
+            if i in free and _update(old[i], new[i]):
+                free.remove(i)
+                out[i] = old[i]
+            else:
+                out[i] = new[i]
+        old[:] = out
+        return True
+    if isinstance(old, dict) and isinstance(new, dict):
+        items = [(k, old[k] if k in old and _update(old[k], v) else v) for k, v in new.items()]
+        old.clear()
+        old.update(items)
+        return True
+    if isinstance(old, set) and isinstance(new, (set, frozenset)):
+        old.clear()
+        old.update(new)
+        return True
+    if isinstance(old, bytearray) and isinstance(new, (bytes, bytearray)):
+        old[:] = new
+        return True
+    if isinstance(old, tuple) and isinstance(new, tuple) and len(old) == len(new):
+        return all([_update(o, n) for o, n in zip(old, new)])
+    return False
+
+
+def _effects(name, got, args):
+    """What the call did besides returning: what it printed, and what it changed in its arguments."""
+    if got.get("stdout"):
+        sys.stdout.write(got["stdout"])
+    if "args_after" in got:
+        after = _codec.dec(got["args_after"])
+        # decide what changed before changing anything, and change an object once: the caller may have
+        # passed the same object twice, and the port saw two copies of it
+        changed = [i for i, (old, new) in enumerate(zip(args, after)) if not _unchanged(old, new)]
+        done = set()
+        for i in changed:
+            if id(args[i]) in done:
+                continue
+            done.add(id(args[i]))
+            if not _update(args[i], after[i]):
+                sys.stderr.write("just-code-better: the port of %s changed argument %d, which Python cannot "
+                                 "change in place; the caller keeps the old value\n" % (name, i + 1))
+
+
 def wrap(name, original, mode=None):
     def call(*args, **kwargs):
         m = mode or os.environ.get("JUST_CODE_BETTER_MODE", "new")
         if m == "old":
             return original(*args, **kwargs)
-        if not _port_gated():
-            _warn("src/port.jl is not the file that last passed `just-code-better gate`")
+        why = _not_gated()
+        if why:
+            _warn(why)
             return original(*args, **kwargs)
         if m == "shadow":
-            a2, k2 = copy.deepcopy(args), copy.deepcopy(kwargs)
+            try:
+                a2 = copy.deepcopy(_positional(original, args, kwargs))
+            except TypeError:  # the original refuses this call itself, below
+                a2 = None
             err = result = None
             try:
                 result = original(*args, **kwargs)
@@ -107,7 +205,9 @@ def wrap(name, original, mode=None):
                 err = e
             try:  # the original's own answer is returned whatever happens to the comparison
                 want = {"throw": {"class": type(err).__name__}} if err is not None else {"ok": _codec.enc(result)}
-                got = _server.call(name, a2, k2)
+                if a2 is None:
+                    raise ValueError("the call does not fit the function")
+                got = _server.call(name, a2)
                 same = (("ok" in want and "ok" in got and _codec.first_diff(want["ok"], got["ok"]) is None) or
                         ("throw" in want and "throw" in got and want["throw"]["class"] == got["throw"]["class"]))
                 if not same:
@@ -119,10 +219,15 @@ def wrap(name, original, mode=None):
                 raise err
             return result
         try:
-            got = _server.call(name, args, kwargs)
+            sent = _positional(original, args, kwargs)
+        except TypeError:  # wrong arguments: the original says so in its own words
+            return original(*args, **kwargs)
+        try:
+            got = _server.call(name, sent)
         except (OSError, RuntimeError, TimeoutError, ValueError, _codec.Unencodable) as e:
             _warn("the Julia port could not answer (%s)" % e)
             return original(*args, **kwargs)
+        _effects(name, got, sent)
         if "throw" in got:
             _raise(got["throw"])
         return _codec.dec(got["ok"])

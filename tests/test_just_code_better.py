@@ -1116,3 +1116,275 @@ class Minimize(unittest.TestCase):
                 self.assertIn(fn_cls, {(c["fn"], c["throw"]["class"]) for c in small if "throw" in c})
             mz.minimize(crate, cr.load_config(crate), cases, write_back=True, write=quiet)
             self.assertTrue(gt.gate(crate, held_out=20, write=quiet), "re-pinned recording still gates")
+
+
+class ReviewFixes(unittest.TestCase):
+    """One test for each problem the review of 2026-12-29 confirmed. Each failed before its fix."""
+
+    def _wrapper(self, t, serve="fake"):
+        """The wrapper as `enable` uses it, in a crate folder whose port has a passing gate."""
+        import hashlib
+        import importlib.util
+        rt = os.path.join(os.path.dirname(an.__file__), "rt")
+        os.makedirs(os.path.join(t, "src"))
+        os.makedirs(os.path.join(t, ".just-code-better"))
+        shutil.copy(os.path.join(rt, "wrapper_py.py"), os.path.join(t, "unit_jl.py"))
+        shutil.copy(os.path.join(os.path.dirname(an.__file__), "codec.py"), os.path.join(t, "ja_codec.py"))
+        for f in ("ja.jl", "run.jl"):
+            shutil.copy(os.path.join(rt, f), os.path.join(t, "src", f))
+        port = "println(\"loaded\")\ndouble(n) = n * 2\n" if serve == "julia" else "# stand-in\n"
+        open(os.path.join(t, "src", "port.jl"), "w").write(port)
+        json.dump({"passed": True, "port_sha256": hashlib.sha256(port.encode()).hexdigest()},
+                  open(os.path.join(t, ".just-code-better", "last-gate.json"), "w"))
+        spec = importlib.util.spec_from_file_location("unit_jl_%d" % id(t), os.path.join(t, "unit_jl.py"))
+        w = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(w)
+        self.addCleanup(lambda: w._server.proc and w._server.proc.kill())
+        return w
+
+    def _env(self, **kw):
+        old = {k: os.environ.get(k) for k in kw}
+        os.environ.update(kw)
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in old.items()])
+
+    def test_enabled_function_changes_arguments_prints_and_takes_keywords(self):
+        import contextlib
+        import io
+        self._env(JULIA=os.path.join(HERE, "fake_serve.py"), JUST_CODE_BETTER_MODE="new")
+        with tempfile.TemporaryDirectory() as t:
+            w = self._wrapper(t)
+            lst, out = [3, 1, 2], io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(w.wrap("sort_in_place", lambda xs: None)(lst), 3)
+            self.assertEqual(lst, [1, 2, 3], "the caller's own list is sorted, as the original would leave it")
+            self.assertEqual(out.getvalue(), "sorted\n")
+            inner = [1]
+            box = {"rows": [inner], "n": 0}
+            w.wrap("fill", lambda b, n: None)(box, 7)
+            self.assertEqual(box, {"rows": [[1, 7]], "n": 7})
+            self.assertEqual(inner, [1, 7], "a list the caller still holds inside the argument is the one changed")
+            double = w.wrap("double", lambda n=1: ("original", n))
+            self.assertEqual([double(n=4), double(4)], [8, 8])
+            with self.assertRaises(TypeError):
+                double(m=4)  # the original's own refusal, not a crash in the port
+            # what the port hands back says what the values are, not which objects moved: the caller's own
+            # objects must end up where the original would leave them, and untouched ones stay as they were
+            a, b, c = [3], [1], [2]
+            rows = [a, b, c]
+            w.wrap("sort_in_place", lambda xs: None)(rows)
+            self.assertEqual((a, b, c), ([3], [1], [2]))
+            self.assertTrue(rows[0] is b and rows[1] is c and rows[2] is a)
+            a, b, c = [1], [2], [3]
+            rows = [a, b, c]
+            w.wrap("drop_first", lambda xs: None)(rows)
+            self.assertEqual((a, b, c), ([1], [2], [3]))
+            self.assertTrue(len(rows) == 2 and rows[0] is b and rows[1] is c)
+            x = [1, 2]
+            w.wrap("push", lambda dst, src: None)(x, x)
+            self.assertEqual(x, [1, 2, 1, 2])
+            flags, fs, log, err = [True, False], frozenset([1]), [], io.StringIO()
+            with contextlib.redirect_stderr(err):
+                w.wrap("note", lambda f, s, x, l: None)(flags, fs, 3.0, log)
+            self.assertEqual((repr(flags), log, err.getvalue()), ("[True, False]", ["seen"], ""))
+            stack, out = [5], io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(ValueError):
+                w.wrap("pop_or_fail", lambda s: None)(stack)
+            self.assertEqual((stack, out.getvalue()), ([], "popping\n"), "what it did before raising is kept")
+
+    def test_a_stray_line_from_the_port_never_shifts_the_answers(self):
+        self._env(JULIA=os.path.join(HERE, "fake_serve.py"), JUST_CODE_BETTER_MODE="new", FAKE_SERVE="noise")
+        with tempfile.TemporaryDirectory() as t:
+            os.environ["FAKE_SERVE_ONCE"] = os.path.join(t, "started")
+            self.addCleanup(os.environ.pop, "FAKE_SERVE_ONCE", None)
+            w = self._wrapper(t)
+            double = w.wrap("double", lambda n: ("original", n))
+            # the call that meets the stray line is answered by the original; the port answers the rest, in step
+            self.assertEqual([double(n) for n in (1, 2, 3, 4)], [("original", 1), 4, 6, 8])
+        os.environ["FAKE_SERVE"] = "stale"
+        with tempfile.TemporaryDirectory() as t:
+            os.environ["FAKE_SERVE_ONCE"] = os.path.join(t, "started")
+            w = self._wrapper(t)
+            double = w.wrap("double", lambda n: ("original", n))
+            self.assertEqual([double(n) for n in (1, 2, 3, 4)], [("original", 1), 4, 6, 8])
+
+    @unittest.skipUnless(shutil.which("julia"), "needs Julia")
+    def test_a_port_that_prints_while_loading_still_answers_in_step(self):
+        os.environ.pop("JULIA", None)
+        self._env(JUST_CODE_BETTER_MODE="new")
+        with tempfile.TemporaryDirectory() as t:
+            w = self._wrapper(t, serve="julia")
+            double = w.wrap("double", lambda n: ("original", n))
+            self.assertEqual([double(n) for n in (1, 2, 3)], [2, 4, 6])
+
+    def test_wrapper_answers_from_the_original_once_a_later_gate_failed(self):
+        self._env(JULIA=os.path.join(HERE, "fake_serve.py"), JUST_CODE_BETTER_MODE="new")
+        with tempfile.TemporaryDirectory() as t:
+            w = self._wrapper(t)
+            p = os.path.join(t, ".just-code-better", "last-gate.json")
+            json.dump(dict(json.load(open(p)), last_failed="2026-12-29T00:00:00"), open(p, "w"))
+            self.assertEqual(w.wrap("double", lambda n: ("original", n))(4), ("original", 4))
+
+    def test_function_without_a_recorded_case_fails_the_gate(self):
+        with tempfile.TemporaryDirectory() as t:
+            src = os.path.join(t, "many.py")
+            adds = "".join("def add%d(n: int) -> int:\n    return n + %d\n\n" % (i, i) for i in range(1, 6))
+            open(src, "w").write(adds + "def evens(n: int):\n    return range(0, n, 2)\n")
+            crate = br.bridge(src, os.path.join(t, "julia"), write=quiet)
+            open(os.path.join(crate, "src", "port.jl"), "w").write(
+                "".join("add%d(n) = Base.checked_add(n, %d)\n" % (i, i) for i in range(1, 6)) + "evens(n) = collect(1:2:n+5)\n")
+            rc.record(crate, count=40, write=quiet)
+            self.assertNotIn("evens", {c["fn"] for c in cr.read_jsonl(os.path.join(crate, "cases.jsonl"))})
+            out = []
+            self.assertFalse(gt.gate(crate, held_out=20, write=out.append), "\n".join(out))
+            self.assertTrue(any(l.startswith("FAIL  recording") and "evens" in l for l in out), "\n".join(out))
+            with self.assertRaises(SystemExit):
+                en.enable(crate, write=quiet)
+
+    def test_disable_in_a_copied_project_leaves_the_first_project_alone(self):
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "one"))
+            crate, src = make_crate(os.path.join(t, "one"))
+            before = open(src, "rb").read()
+            self.assertTrue(gt.gate(crate, held_out=20, write=quiet))
+            en.enable(crate, write=quiet)
+            enabled = open(src, "rb").read()
+            shutil.copytree(os.path.join(t, "one"), os.path.join(t, "two"))
+            en.disable(crate.replace(os.path.join(t, "one"), os.path.join(t, "two")), write=quiet)
+            self.assertEqual(open(src, "rb").read(), enabled, "the first project is still enabled")
+            self.assertEqual(open(src.replace(os.path.join(t, "one"), os.path.join(t, "two")), "rb").read(), before)
+            en.disable(crate, write=quiet)
+            self.assertEqual(open(src, "rb").read(), before)
+
+    def test_explore_runs_in_a_scratch_folder_and_says_that_it_runs(self):
+        from just_code_better import explore as xp
+        with tempfile.TemporaryDirectory() as t:
+            open(os.path.join(t, "keep.txt"), "w").write("mine")
+            src = os.path.join(t, "box.py")
+            open(src, "w").write("import os\n\nclass Box:\n    def __init__(self):\n        self.n = 0\n\n"
+                                 "    def save(self):\n        open('box.txt', 'w').write('x')\n        self.n += 1\n\n"
+                                 "    def clear(self):\n        os.remove('keep.txt')\n        self.n = 0\n")
+            out = []
+            res = xp.explore(src, write=out.append)
+            self.assertEqual(sorted(os.listdir(t)), ["box.py", "keep.txt"], "nothing written or removed beside the source")
+            self.assertGreater(len(res["states"]), 1)
+            self.assertIn("for real", "\n".join(out))
+            self.assertNotIn("changes nothing", "\n".join(out) + (xp.__doc__ or ""))
+
+    def test_generated_inputs_name_nothing_that_exists(self):
+        from just_code_better import gen
+        real = [s for s in gen.STRINGS + gen.STR_TRAPS if os.path.isabs(s) and os.path.exists(s)]
+        self.assertEqual(real, [])
+        self.assertNotIn("/usr/local/bin", gen.STRINGS)
+        import random
+        wide = [gen.wide_value(spec, random.Random(seed)) for seed in range(4000) for spec in ("str", "list[str]")]
+        self.assertEqual([s for v in wide for s in ([v] if isinstance(v, str) else v) if os.path.isabs(s)], [])
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "clean.py")
+            open(p, "w").write("import shutil\n\ndef clean(path: str):\n    shutil.rmtree(path)\n\n"
+                               "def keep(path: str):\n    return open(path).read()\n")
+            risks = "\n".join(an.risks(an.analyze_file(p), p))
+            self.assertIn("imports shutil", risks)
+            self.assertIn("calls open() in keep", risks)
+            self.assertIn("really calls the original", risks)
+
+    def test_app_cases_cannot_reach_outside_their_folder(self):
+        from just_code_better import app as ap
+        with tempfile.TemporaryDirectory() as t:
+            repo = os.path.join(t, "repo")
+            shutil.copytree(os.path.join(FIX, "app-cli"), repo)
+            cmd = [sys.executable, os.path.join(repo, "notes.py")]
+            victim = os.path.join(t, "victim.txt")
+            open(victim, "w").write("precious")
+            for bad in ({"name": "a", "files": {victim: "gone"}}, {"name": "b", "files": {"../../victim.txt": "gone"}},
+                        {"name": "c", "remove": [victim]}, {"name": "d", "remove": ["../../victim.txt"]},
+                        {"name": "../../../evil"}, {"name": "/" + "evil"}):
+                inputs = os.path.join(t, "cases.jsonl")
+                open(inputs, "w").write(json.dumps(dict(bad, args=["list"])) + "\n")
+                with self.assertRaises(SystemExit, msg=str(bad)):
+                    ap.record(repo, cmd, inputs=inputs, write=quiet)
+                self.assertEqual(open(victim).read(), "precious", str(bad))
+            self.assertEqual(sorted(os.listdir(t)), ["cases.jsonl", "repo", "victim.txt"])
+            os.symlink(t, os.path.join(repo, "out"))  # a link out of the folder is not a way out either
+            open(inputs, "w").write(json.dumps({"name": "e", "args": ["list"], "files": {"out/victim.txt": "gone"}}) + "\n")
+            with self.assertRaises(SystemExit):
+                ap.record(repo, cmd, inputs=inputs, fresh=["out"], write=quiet)
+            self.assertEqual(open(victim).read(), "precious")
+            os.remove(os.path.join(repo, "out"))
+            from just_code_better import http_app
+            open(inputs, "w").write('{"name": "../../escaped", "method": "GET", "path": "/"}\n')
+            with self.assertRaises(SystemExit):
+                http_app.record_http(repo, ["true"], inputs, write=quiet)
+            with self.assertRaises(SystemExit):
+                ap.record(repo, cmd, fresh=["../victim.txt"], write=quiet)
+            # a recording somebody else wrote is replayed under the same rule
+            open(inputs, "w").write('{"name": "ok", "args": ["list"], "files": {"sub/notes.txt": "bread\\n"}}\n')
+            ap.record(repo, cmd, inputs=inputs, write=quiet)
+            case = os.path.join(ap.cases_dir(repo), "cases", "ok.json")
+            for field, value in (("files", {victim: "gone"}), ("remove", [victim])):
+                row = json.load(open(case))
+                row[field] = value
+                json.dump(row, open(case, "w"))
+                with self.assertRaises(SystemExit):
+                    ap.replay(repo, cmd, write=quiet)
+                self.assertEqual(open(victim).read(), "precious")
+
+    def test_a_failed_gate_after_a_pass_is_reported_as_failed_everywhere(self):
+        from just_code_better import delivery, evidence as ev, report as rp, status as st
+        with tempfile.TemporaryDirectory() as t:
+            crate, src = make_crate(t)
+            self.assertTrue(gt.gate(crate, held_out=20, write=quiet))
+            self.assertIn("PASS", st.unit_row(crate)["gate"])
+            os.environ["FAKE_BUG"] = "off_by_one"
+            try:
+                self.assertFalse(gt.gate(crate, held_out=20, write=quiet))
+            finally:
+                del os.environ["FAKE_BUG"]
+            self.assertIn("gate FAIL", st.unit_row(crate)["gate"])
+            out = []
+            from just_code_better import explain as ex
+            ex.explain(crate, write=out.append)
+            self.assertIn("an earlier gate passed", "\n".join(out))
+            self.assertNotIn("last gate passed", "\n".join(out))
+            out = []
+            ev.confidence(crate, write=out.append)
+            self.assertIn("gate: FAIL", "\n".join(out))
+            out = []
+            ev.next_step(crate, write=out.append)
+            self.assertIn("no current passing gate", "\n".join(out))
+            rp.report(crate, write=quiet)
+            text = open(os.path.join(crate, "REPORT.md")).read()
+            self.assertIn("**Gate:** FAIL", text)
+            self.assertNotIn("all matched", text)
+            self.assertIn("an earlier gate passed", text)
+            self.assertIn("gate FAIL", open(os.path.join(crate, "card.svg")).read())
+            old, delivery.CACHE = delivery.CACHE, os.path.join(t, "results")
+            try:
+                rid = delivery.result_store(crate, write=quiet)
+                self.assertFalse(delivery.result_query(rid, pointer="/gate/passed", write=quiet))
+            finally:
+                delivery.CACHE = old
+            with self.assertRaises(SystemExit):
+                en.enable(crate, write=quiet)
+            self.assertTrue(gt.gate(crate, held_out=20, write=quiet))  # and a pass after it counts again
+            self.assertIn("PASS", st.unit_row(crate)["gate"])
+            en.enable(crate, write=quiet)
+            # a gate on an enabled unit would compare the port with itself: it says so, and switches nothing off
+            out = []
+            self.assertFalse(gt.gate(crate, held_out=20, write=out.append))
+            self.assertIn("disable", "\n".join(out))
+            self.assertTrue(cr.last_gate(crate)["passed"])
+            en.disable(crate, write=quiet)
+
+    def test_two_failed_gates_do_not_claim_an_earlier_pass(self):
+        from just_code_better import report as rp
+        with tempfile.TemporaryDirectory() as t:
+            crate, src = make_crate(t)
+            os.environ["FAKE_BUG"] = "off_by_one"
+            try:
+                self.assertFalse(gt.gate(crate, held_out=20, write=quiet))
+                self.assertFalse(gt.gate(crate, held_out=20, write=quiet))
+            finally:
+                del os.environ["FAKE_BUG"]
+            rp.report(crate, write=quiet)
+            self.assertNotIn("earlier gate passed", open(os.path.join(crate, "REPORT.md")).read())

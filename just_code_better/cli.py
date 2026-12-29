@@ -269,7 +269,7 @@ def main(argv=None):
     s.add_argument("--no-enable", action="store_true")
     s.set_defaults(f=cmd_go)
 
-    s = sub.add_parser("explore", help="every state a class of the original reaches, breadth first; changes nothing")
+    s = sub.add_parser("explore", help="every state a class of the original reaches, breadth first; runs its methods for real, in a scratch folder")
     s.add_argument("source")
     s.add_argument("--class", dest="class_name")
     s.set_defaults(f=lambda a: __import__("just_code_better.explore", fromlist=["explore"]).explore(

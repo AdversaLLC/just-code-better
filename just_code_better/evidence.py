@@ -114,7 +114,7 @@ def confidence(crate, write=print):
         p = os.path.join(sdir, name)
         return json.load(open(p)) if os.path.isfile(p) else None
 
-    last = load("last-gate.json")
+    last = cr.last_gate(crate)
     diffres = load("last-diff.json")
     bench = load("bench.json")
     mut = load("mutation.json")
@@ -163,8 +163,7 @@ def next_step(crate_or_path, write=print):
         write("next: write src/port.jl (stubs remain); the task is in TASK.md if `go` wrote one")
         return
     sdir = os.path.join(c, ".just-code-better")
-    last = json.load(open(os.path.join(sdir, "last-gate.json"))) \
-        if os.path.isfile(os.path.join(sdir, "last-gate.json")) else None
+    last = cr.last_gate(c)
     if not last:
         write("next: `just-code-better diff %s`, then `gate %s`" % (c, c))
         return

@@ -11,8 +11,7 @@ def unit_row(crate):
     cases = cr.read_jsonl(os.path.join(crate, "cases.jsonl")) if os.path.isfile(
         os.path.join(crate, "cases.jsonl")) else []
     sdir = os.path.join(crate, ".just-code-better")  # do not create state while only looking
-    last_path = os.path.join(sdir, "last-gate.json")
-    last = json.load(open(last_path)) if os.path.isfile(last_path) else None
+    last = cr.last_gate(crate)
     if last is None:
         gate = "no gate yet"
     else:
